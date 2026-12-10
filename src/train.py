@@ -217,7 +217,7 @@ class ChessDataset(Dataset):
     Each sample returns:
         board  : float32 tensor of shape (18, 8, 8)
         policy : int64 scalar  (move index, 0–4095)
-        value  : float32 scalar (−1, 0, or +1)
+        value  : float32 scalar in [−1, +1], including soft teacher targets
 
     For a folder, all accepted ``*.h5`` files are concatenated in filename
     order. Files are opened lazily so each DataLoader worker owns its handles.

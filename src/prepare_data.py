@@ -466,7 +466,9 @@ class HDF5Writer:
             "values",
             shape=(0,),
             maxshape=(None,),
-            dtype="int8",
+            # Integer game-result labels remain exactly representable, while
+            # Stockfish distillation can store soft expected-WDL targets.
+            dtype="float32",
             chunks=(4096,),
             compression="gzip",
             compression_opts=4,
@@ -480,7 +482,7 @@ class HDF5Writer:
             compression="gzip",
             compression_opts=4,
         )
-        self.f.attrs["schema_version"] = 2
+        self.f.attrs["schema_version"] = 3
 
         self._buf_boards: list[np.ndarray] = []
         self._buf_policies: list[np.ndarray] = []
@@ -623,8 +625,11 @@ def prepare_elo_bands(
     sample_rates: Optional[dict[tuple[int, int], float]] = None,
     workers: Optional[int] = None,
     overwrite: bool = False,
+    bands: tuple[tuple[int, int], ...] = ELO_BANDS,
 ) -> None:
-    """Parse one local monthly archive into all configured Elo-band datasets."""
+    """Parse one local monthly archive into the selected Elo-band datasets."""
+    if not bands or any(band not in ELO_BANDS for band in bands):
+        raise ValueError("bands must contain one or more configured Elo bands")
     rates = DEFAULT_ELO_SAMPLE_RATES.copy()
     if sample_rates:
         rates.update(sample_rates)
@@ -636,13 +641,13 @@ def prepare_elo_bands(
     output_root.mkdir(parents=True, exist_ok=True)
     output_paths = {
         band: output_root / f"elo-{band[0]}-{band[1]}" / f"{month}.h5"
-        for band in ELO_BANDS
+        for band in bands
     }
     writers: dict[tuple[int, int], HDF5Writer] = {}
-    kept_games = {band: 0 for band in ELO_BANDS}
-    total_positions = {band: 0 for band in ELO_BANDS}
+    kept_games = {band: 0 for band in bands}
+    total_positions = {band: 0 for band in bands}
 
-    for min_elo, max_elo in ELO_BANDS:
+    for min_elo, max_elo in bands:
         output_path = output_paths[(min_elo, max_elo)]
         if (
             not overwrite
@@ -833,7 +838,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--all-elo-bands", action="store_true",
-        help="Parse one local archive into all four Elo-band datasets (up to 2200 Elo)",
+        help="Parse one local archive into Elo-band datasets (all bands by default)",
+    )
+    parser.add_argument(
+        "--elo-band", action="append", choices=("1000-1200", "1200-1500", "1500-1800", "1800-2200"),
+        help="Band to emit with --all-elo-bands; may be repeated (default: all bands)",
     )
     parser.add_argument(
         "--output-dir", type=Path, default=None,
@@ -875,6 +884,11 @@ def main() -> None:
             parser.error("--all-elo-bands requires --archive")
         if args.output is not None:
             parser.error("--output cannot be used with --all-elo-bands")
+        selected_bands = (
+            tuple(tuple(map(int, band.split("-"))) for band in args.elo_band)
+            if args.elo_band
+            else ELO_BANDS
+        )
         output_root = args.output_dir or PROJECT_ROOT / "data" / "processed"
         if not output_root.is_absolute():
             output_root = PROJECT_ROOT / output_root
@@ -885,11 +899,13 @@ def main() -> None:
             max_games=args.max_games,
             workers=args.workers,
             overwrite=args.overwrite,
+            bands=selected_bands,
         )
         return
     elif (
         args.output_dir is not None
         or args.overwrite
+        or args.elo_band is not None
     ):
         parser.error(
             "--output-dir and --overwrite require --all-elo-bands"
