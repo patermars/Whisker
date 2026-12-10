@@ -11,6 +11,7 @@ import re
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -88,6 +89,7 @@ class ChessApp:
         self.model: Any = None
         self.device: Any = None
         self.select_move: Any = None
+        self.clock_time_budget: Any = None
         self.model_error: str | None = None
         self.chess: Any = None
         self.cookie_secure = os.getenv("WHISKER_COOKIE_SECURE", "0").lower() in {
@@ -122,7 +124,12 @@ class ChessApp:
             import chess
             import torch
 
-            from .engine import load_model, select_move
+            from .engine import (
+                DEFAULT_TT_ENTRIES,
+                clock_time_budget,
+                load_model,
+                select_move,
+            )
 
             if self.device_name == "auto":
                 self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -133,6 +140,9 @@ class ChessApp:
             torch.set_num_threads(self.threads)
             self.model = load_model(self.checkpoint, self.device)
             self.select_move = select_move
+            self.transposition_table: OrderedDict = OrderedDict()
+            self.max_tt_entries = DEFAULT_TT_ENTRIES
+            self.clock_time_budget = clock_time_budget
             self.chess = chess
         except Exception as exc:  # Keep the page available to explain setup issues.
             self.model = None
@@ -403,7 +413,21 @@ class ChessApp:
             return
         try:
             with self.inference_lock:
-                move = self.select_move(board, self.model, self.device, candidates=legal_moves)
+                self._settle_clock_at(game, time.monotonic())
+                if game["result"]:
+                    return
+                remaining_ms = game["clocks_ms"][engine_color]
+                increment_ms = game["increment"] * 1000
+                think_time = self.clock_time_budget(remaining_ms, increment_ms)
+                move = self.select_move(
+                    board,
+                    self.model,
+                    self.device,
+                    candidates=legal_moves,
+                    time_limit_seconds=think_time,
+                    transposition_table=self.transposition_table,
+                    max_tt_entries=self.max_tt_entries,
+                )
         except Exception as exc:
             logger.exception("Whisker inference failed")
             game["result"] = {
@@ -650,7 +674,7 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     parser = argparse.ArgumentParser(description="Run the Whisker local web app.")
-    parser.add_argument("--checkpoint", type=Path, default=None, help="Whisker checkpoint (.pt or .pth)")
+    parser.add_argument("--checkpoint", type=Path, default=PROJECT_ROOT / "checkpoints" / "best_checkpoint.pt", help="Whisker checkpoint (.pt or .pth)")
     parser.add_argument(
         "--device", choices=("auto", "cpu", "cuda"),
         default=os.getenv("WHISKER_DEVICE", "auto"),

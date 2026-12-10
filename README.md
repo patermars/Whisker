@@ -1,9 +1,8 @@
 # Whisker
 
 Whisker trains its chess model from rated PGN games and provides a local web
-app and UCI engine. The policy learns to choose recorded moves; the value head
-learns game results. During play, the engine selects its highest-scoring legal
-move without searching ahead.
+app and UCI engine. The policy learns recorded moves and the value head learns
+game results. During play, Whisker combines both heads with a bounded search.
 
 ## Play locally
 
@@ -16,6 +15,17 @@ Open <http://127.0.0.1:8000>. Without a checkpoint, the app opens in preview
 mode. It supports bullet, blitz, and rapid controls. A checkpoint in
 `checkpoints/` can be selected automatically, or choose one with
 `--checkpoint`.
+
+Run the UCI engine with `python -m src.engine`; it selects the most recently
+updated `best_checkpoint.pt` under `checkpoints/`, or pass `--checkpoint` to
+pin a specific model.
+
+Whisker uses iterative deepening, alpha-beta/PVS, a transposition table,
+quiescence search, and late-move reductions. Endgame leaf scores account for
+material, king activity, and passed pawns. Browser games retain their
+transposition table and use a one-second default cap. UCI play follows the
+clock allocation without a cap by default; pass `--max-think-time SECONDS` to
+set an optional UCI cap. UCI search responds to `stop` and supports `MultiPV`.
 
 ## Train
 
@@ -41,9 +51,11 @@ training and fine-tuning stages. Set `DATA_YEAR`, `DATA_START_MONTH`, and
 `DATA_END_MONTH` to choose the archive range; set `GAMES_PER_BAND` to change
 the target. Set `DOWNLOAD_DATA=0` to train from prepared datasets instead.
 
-While one month is being parsed, the downloader fetches the next needed archive.
+The downloader processes one month at a time: it completes that month's
+download, parses it into all four bands, and only then downloads another month.
 It reuses/resumes temporary archives and removes each after all four band files
-are complete. Band limits are inclusive.
+are complete. Use `--month-count 1` to limit a run to one month. Band limits are
+inclusive.
 
 `--target-games-per-band` counts complete games already present under the
 selected output directory and stops when every band reaches the target. If one
@@ -67,12 +79,43 @@ quick smoke test. To estimate playing strength locally, install
 
 ```bash
 python -m src.benchmark --checkpoint CHECKPOINT --stockfish stockfish \
-  --elos 1500 1800 2100 --games 100 --tc 60+0.6
+  --elos 1500 1800 2100 --games 400 --tc 60+0.6
 ```
 
-The benchmark plays both colors from varied openings and saves PGNs under
-`benchmark-results/`. Its Elo estimate depends on the Stockfish build and time
-control; it is not an online rating.
+The benchmark plays both colors from balanced opening, middlegame, and endgame
+positions sampled from local processed games when available. It writes PGNs,
+paired score confidence intervals, and a `benchmark-manifest.json` containing
+checkpoint and opening hashes plus engine and time-control details in a fresh
+timestamped run folder under `benchmark-results/`, preserving older results.
+Use an even game count; 400 games per Stockfish setting is the recommended
+minimum. Results depend on the Stockfish build and time control and are not an
+online rating.
+
+To make a small Stockfish-labeled supplement from prepared local positions:
+
+```bash
+python -m src.distill_stockfish \
+  --data data/processed/recent-2026-02-04/elo-1800-2200 \
+  --output data/processed/stockfish-teacher.h5 --depth 18 \
+  --max-positions 100000 --sample-rate 0.05
+```
+
+The tool takes a reproducible reservoir sample across all input files and labels
+positions with Stockfish's best move and a continuous expected-WDL value from
+the teacher's WDL estimate. New HDF5 value labels use `float32`; existing
+integer game-result datasets remain readable. It does not change or replace
+the original datasets. Fine-tune the same model on this supplemental HDF5 with:
+
+```bash
+python -m src.train --data data/processed/stockfish-teacher.h5 \
+  --fine-tune CHECKPOINT \
+  --replay-data data/processed/recent-2026-02-04/elo-1800-2200 \
+  --replay-ratio 0.25 --output-dir checkpoints/teacher --steps 10000
+```
+
+Model architecture and checkpoint format remain compatible. Distillation
+requires a local Stockfish executable and can take substantial time at higher
+depths. The tool refuses to overwrite an existing output file.
 
 ## Build the deployment image
 

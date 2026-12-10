@@ -694,7 +694,7 @@ def main() -> None:
     print(f"Elo bands: {', '.join(f'{low}-{high}' for low, high in ELO_BANDS)}", flush=True)
     print(
         f"Months: {months[0]} through {months[-1]} ({len(months)} month(s); "
-        "next archive downloads during parsing)",
+        "each archive downloads only after the previous month is parsed)",
         flush=True,
     )
     print(f"CPU encoding workers: {args.workers}", flush=True)
@@ -746,10 +746,8 @@ def main() -> None:
             counts[band] >= args.target_games_per_band for band in ELO_BANDS
         )
 
-    download_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="month-download")
-    pending_download: tuple[str, Future[Path]] | None = None
-    try:
-        for index, month in enumerate(months):
+    for month in months:
+        try:
             if target_reached():
                 print("[target met] requested complete-game count reached in every band", flush=True)
                 break
@@ -762,69 +760,39 @@ def main() -> None:
                 completed_months += 1
                 continue
 
-            try:
-                if pending_download is not None and pending_download[0] == month:
-                    pending_download[1].result()
-                    pending_download = None
-                else:
-                    download_month_archive(month)
+            download_month_archive(month)
 
-                # Start fetching the next needed month while this one is parsed.
-                next_month = next(
-                    (
-                        candidate
-                        for candidate in months[index + 1:]
-                        if not target_reached()
-                        and (
-                            args.overwrite
-                            or not month_is_complete(
-                                output_root, candidate, args.max_games, sample_rates
-                            )
-                        )
-                    ),
-                    None,
-                )
-                if next_month is not None:
-                    pending_download = (
-                        next_month,
-                        download_pool.submit(download_month_archive, next_month),
-                    )
-
-                return_code = prepare_month(
-                    month,
-                    archive_path,
-                    output_root,
-                    args.max_games,
-                    sample_rates,
-                    args.workers,
-                    args.overwrite,
-                )
-                if return_code != 0:
-                    failures.append(f"{month} (prepare_data.py exited {return_code})")
-                    print(f"[failed] {month}; archive retained for rerun", flush=True)
-                    break
-
-                if not month_is_complete(
-                    output_root, month, args.max_games, sample_rates
-                ):
-                    failures.append(f"{month} (one or more Elo-band files are incomplete)")
-                    print(f"[failed] {month}; archive retained for rerun", flush=True)
-                    break
-
-                cleanup_archive(month)
-                completed_months += 1
-                print(f"[done] {month}: all Elo bands complete; archive removed", flush=True)
-            except (OSError, RuntimeError, requests.RequestException) as exc:
-                failures.append(f"{month} ({exc})")
-                print(f"[failed] {month}; archive/partial download retained for rerun", flush=True)
+            return_code = prepare_month(
+                month,
+                archive_path,
+                output_root,
+                args.max_games,
+                sample_rates,
+                args.workers,
+                args.overwrite,
+            )
+            if return_code != 0:
+                failures.append(f"{month} (prepare_data.py exited {return_code})")
+                print(f"[failed] {month}; archive retained for rerun", flush=True)
                 break
-            except KeyboardInterrupt:
-                print("\nInterrupted. The current archive and completed band files are retained.", flush=True)
-                raise SystemExit(130)
-    finally:
-        if pending_download is not None:
-            pending_download[1].cancel()
-        download_pool.shutdown(wait=True, cancel_futures=True)
+
+            if not month_is_complete(
+                output_root, month, args.max_games, sample_rates
+            ):
+                failures.append(f"{month} (one or more Elo-band files are incomplete)")
+                print(f"[failed] {month}; archive retained for rerun", flush=True)
+                break
+
+            cleanup_archive(month)
+            completed_months += 1
+            print(f"[done] {month}: all Elo bands complete; archive removed", flush=True)
+        except (OSError, RuntimeError, requests.RequestException) as exc:
+            failures.append(f"{month} ({exc})")
+            print(f"[failed] {month}; archive/partial download retained for rerun", flush=True)
+            break
+        except KeyboardInterrupt:
+            print("\nInterrupted. The current archive and completed band files are retained.", flush=True)
+            raise SystemExit(130)
 
     print(f"\nFinished: {completed_months}/{len(months)} months complete.")
     final_game_counts = complete_game_counts(output_root)
